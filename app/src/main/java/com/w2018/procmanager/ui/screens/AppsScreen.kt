@@ -126,7 +126,8 @@ fun AppsScreen(ui: AppUi, filter: String = "all", onFilterChange: (String) -> Un
             "run" -> agg.containsKey(a.packageName)
             "frozen" -> ui.isFrozen(a.packageName)
             "auto" -> a.autoStart
-            "rule" -> ui.app.settings.hasPerAppRule(a.packageName) || ui.bgStopSet.contains(a.packageName)
+            "rule" -> ui.app.settings.hasPerAppRule(a.packageName) || ui.bgStopSet.contains(a.packageName) ||
+                (ui.cfg.monitorMode == "selected" && ui.monitored.contains(a.packageName))
             else -> true
         } && (search.isBlank() || a.label.contains(search, true) || a.packageName.contains(search, true))
     }
@@ -200,7 +201,8 @@ fun AppsScreen(ui: AppUi, filter: String = "all", onFilterChange: (String) -> Un
             val cRun = apps.count { agg.containsKey(it.packageName) }
             val cFrozen = apps.count { ui.isFrozen(it.packageName) }
             val cAuto = apps.count { it.autoStart }
-            val cRule = apps.count { ui.app.settings.hasPerAppRule(it.packageName) || ui.bgStopSet.contains(it.packageName) }
+            val cRule = apps.count { ui.app.settings.hasPerAppRule(it.packageName) || ui.bgStopSet.contains(it.packageName) ||
+                (ui.cfg.monitorMode == "selected" && ui.monitored.contains(it.packageName)) }
             Chip("全部 ${apps.size}", filter == "all") { onFilterChange("all") }
             Chip("用户应用 $cUser", filter == "user") { onFilterChange("user") }
             Chip("系统应用 $cSys", filter == "sys") { onFilterChange("sys") }

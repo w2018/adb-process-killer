@@ -262,7 +262,8 @@ class GuardEngine(private val app: ProcApp) {
             if (!autoKillable(c.pkg)) continue
             val lk = lastKilled[c.pkg]
             if (lk != null && now - lk < cooldownMs) continue
-            chosen.putIfAbsent(c.pkg, c)
+            val prev = chosen[c.pkg]
+            chosen[c.pkg] = if (prev == null) c else prev.copy(freedKb = prev.freedKb + c.freedKb)
         }
         if (chosen.isEmpty()) return 0
         val cmd = chosen.keys.joinToString("; ") { "am force-stop $it" }

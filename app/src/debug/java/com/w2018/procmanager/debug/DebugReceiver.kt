@@ -56,7 +56,7 @@ class DebugReceiver : BroadcastReceiver() {
                     Log.i("ProcDbg", "SNAP mem total=${snap.mem.totalKb} avail=${snap.mem.availKb} used=${snap.mem.usedKb} pct=${"%.1f".format(snap.mem.percent)}")
                     Log.i("ProcDbg", "SNAP cpu=${"%.1f".format(snap.cpu.usedPercent)}% load=${snap.cpu.load}")
                     snap.processes.take(6).forEach {
-                        Log.i("ProcDbg", "TOP pid=${it.pid} ${it.name} rss=${it.rssKb}KB cpu=${it.cpuPercent}% oom=${it.oomCur} fg=${it.isForeground} sys=${it.isSystem}")
+                        Log.i("ProcDbg", "TOP pid=${it.pid} ${it.name} rss=${it.rssKb}KB pss=${it.pssKb}KB cpu=${it.cpuPercent}% oom=${it.oomCur} fg=${it.isForeground} sys=${it.isSystem}")
                     }
                     return@launch
                 }

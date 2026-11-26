@@ -72,6 +72,25 @@ class AppRepository(
     fun appMap(): Map<String, AppInfo> =
         appCache?.associateBy { it.packageName } ?: emptyMap()
 
+    /**
+     * 将 ps 的进程名解析为包名：兼容
+     * ①`pkg:remote` 子进程；②部分机型 ps 的 NAME 列按 comm 截断到 15 字符（长包名会丢失尾部）。
+     */
+    private fun resolvePkg(name: String, appMap: Map<String, AppInfo>): String {
+        val base = name.substringBefore(':')
+        if (appMap.containsKey(base)) return base
+        var best = base
+        var bestLen = -1
+        for (pkg in appMap.keys) {
+            if (pkg == base || pkg.startsWith("$base:")) {
+                if (pkg.length > bestLen) { best = pkg; bestLen = pkg.length }
+            } else if (base.length <= 15 && pkg.startsWith(base) && pkg.length > bestLen) {
+                best = pkg; bestLen = pkg.length
+            }
+        }
+        return best
+    }
+
     /** 已被系统「停用」的应用（applicationInfo.enabled=false，含用户与系统应用）。用于冻结管理中展示与一键启用。 */
     suspend fun disabledApps(): List<AppInfo> = withContext(Dispatchers.IO) {
         val pm = context.packageManager
@@ -198,6 +217,8 @@ class AppRepository(
     private var lastShellStatAt = 0L
     private var lastShellCpu = CpuInfo.EMPTY
     private var loggedStatFallback = false
+    /** 按包缓存的 PSS(KB)：lite/取不到 dumpsys 时用它兜底，避免退回 RSS 导致与系统(PSS)口径不一致。 */
+    private val pssByPkg = HashMap<String, Long>()
 
     /**
      * 整机 CPU 占用（0~100%，所有核心合计）。优先直读 /proc/stat（免 shell、免 fork）；
@@ -316,9 +337,10 @@ class AppRepository(
 
         // 进程 PSS（比 RSS 更接近真实占用，dumpsys meminfo 一次获取全部进程）；lite 模式跳过以加速扫描
         val pssMap = HashMap<Int, Long>()
+        var pssOk = false
         if (!lite) {
-            val memRes = channels.run("dumpsys meminfo")
-            if (memRes.ok) parsePss(memRes.stdout, pssMap)
+            val memRes = channels.run("dumpsys meminfo", timeoutMs = 30000)
+            if (memRes.ok) { parsePss(memRes.stdout, pssMap); pssOk = pssMap.isNotEmpty() }
         }
 
         val appMap = appMap()
@@ -337,7 +359,7 @@ class AppRepository(
             val rss = t[4].toLongOrNull() ?: 0L
             val stat = t[5]
             val elapsed = parseElapsed(t[6])
-            val pkg = name.substringBefore(':')
+            val pkg = resolvePkg(name, appMap)
             val info = appMap[pkg]
             val oom = oomMap[pid] ?: Int.MIN_VALUE
             val isSystem = info?.isSystem
@@ -354,6 +376,21 @@ class AppRepository(
                     isForeground = isForeground, isSystem = isSystem, elapsedSec = elapsed
                 )
             )
+        }
+        // PSS 一致性处理：成功取到则更新按包缓存；取不到(lite/dumpsys失败)时用缓存兜底，
+        // 避免退回 RSS 造成与系统「内存」（PSS 口径）不一致。
+        val byPkg = out.groupBy { it.packageName }
+        for ((pkg, list) in byPkg) {
+            val curSum = list.sumOf { it.pssKb }
+            if (pssOk) {
+                if (curSum > 0) pssByPkg[pkg] = curSum
+            } else if (curSum == 0L) {
+                val cached = pssByPkg[pkg] ?: 0L
+                if (cached > 0) {
+                    val idx = out.indexOf(list.first())
+                    if (idx >= 0) out[idx] = out[idx].copy(pssKb = cached)
+                }
+            }
         }
         out.sortByDescending { it.rssKb }
         out
