@@ -58,13 +58,19 @@ class GuardService : Service() {
         when (intent?.action) {
             ACTION_TOGGLE -> {
                 GuardRuntime.paused.value = !GuardRuntime.paused.value
+                val p = GuardRuntime.paused.value
                 EventLog.add(
                     LogType.SYSTEM,
-                    if (GuardRuntime.paused.value) "守护已暂停" else "守护已恢复"
+                    if (p) "守护已暂停" else "守护已恢复"
                 )
-                if (!GuardRuntime.paused.value) GuardRuntime.requestKick?.invoke()
-                updateNotification()
-                toast(if (GuardRuntime.paused.value) "守护已暂停" else "守护已恢复")
+                toast(if (p) "守护已暂停" else "守护已恢复")
+                if (p) {
+                    // 暂停 = 关闭监控服务：停止前台服务（引擎因 paused 停止扫描，无障碍服务不受影响）
+                    stopSelf()
+                } else {
+                    GuardRuntime.requestKick?.invoke()
+                    updateNotification()
+                }
             }
             ACTION_CLEAN -> {
                 scope.launch {

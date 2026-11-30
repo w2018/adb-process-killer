@@ -288,7 +288,7 @@ fun SettingsScreen(ui: AppUi) {
             RowItem("power", "后台自启管理", "禁止应用后台自启（限制后台运行，不影响前台）", "") { showAutoStart = true }
             RowItem("lock", "后台深度限制", "限制后台唤醒锁 / 前台服务（AppOps）", "${ui.bgLimited.size} 个") { showDeep = true }
             SetDivider()
-            RowItem("info", "关于进程杀手", "版本 0.6.1 · Shizuku / ADB", "") { showAbout = true }
+            RowItem("info", "关于进程杀手", "版本 0.6.2 · Shizuku / ADB", "") { showAbout = true }
         }
 
         // ---------------- 备份与恢复 ----------------
@@ -549,7 +549,7 @@ private fun AboutDialog(onClose: () -> Unit) {
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text("进程杀手", color = C.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("版本 0.6.1", color = C.text2, fontSize = 11.sp)
+                    Text("版本 0.6.2", color = C.text2, fontSize = 11.sp)
                 }
             }
             Text("面向旧设备的后台进程治理工具：通过 Shizuku / 无线 ADB 获得 shell 权限，读取并管理（含系统应用）后台进程，按规则自动清理以降低发热与卡顿。所有操作仅限「读取进程 / 冻结停用 / 终止运行」，不会卸载应用或清除数据。",

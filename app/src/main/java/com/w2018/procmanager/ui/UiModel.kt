@@ -131,6 +131,8 @@ class AppUi(val app: ProcApp) {
     var firstLoaded by mutableStateOf(false); private set
     /** 守护是否处于暂停（唯一可信源，首页/通知栏/设置联动）。 */
     var paused by mutableStateOf(false); private set
+    /** 前台守护服务是否在运行（用于首页「前台服务」状态展示）。 */
+    var serviceRunning by mutableStateOf(false); private set
     /** 首次加载起始时间，用于超时兜底（避免远程 ADB 慢采集时一直转圈）。 */
     private var loadStartAt = 0L
     var a11y by mutableStateOf(false); private set
@@ -247,6 +249,9 @@ class AppUi(val app: ProcApp) {
         monitored = app.settings.monitored
         whitelist = app.settings.whitelist
         bgStopSet = app.settings.bgStopPkgs
+        // 与后台服务/引擎状态对齐：确保首页控件在通知栏等外部触发暂停/恢复后也能同步刷新
+        paused = com.w2018.procmanager.core.GuardRuntime.paused.value
+        serviceRunning = com.w2018.procmanager.core.GuardRuntime.running.value
         reloadStats()
         val pct = snapshot?.mem?.percent ?: 0f
         if (pct > 0f) {
@@ -308,32 +313,28 @@ class AppUi(val app: ProcApp) {
 
     fun setMonitorMode(mode: String) = setCfg { it.copy(monitorMode = mode) }
 
-    fun setGuardian(v: Boolean) {
-        // 守护服务与看门狗是独立概念：这里只切换前台守护服务，不强制联动看门狗（PM-02）
-        setCfg { it.copy(guardian = v) }
-        if (v) {
-            com.w2018.procmanager.core.GuardRuntime.paused.value = false; paused = false
-            com.w2018.procmanager.service.GuardService.start(app)
-            com.w2018.procmanager.core.GuardRuntime.requestKick?.invoke()
-        } else {
-            com.w2018.procmanager.core.GuardRuntime.paused.value = true; paused = true
-            com.w2018.procmanager.service.GuardService.stop(app)
-        }
+    /** 依据 guardian（前台服务保活偏好）与 paused（暂停）统一决定前台服务是否运行。 */
+    private fun reconcileService() {
+        if (cfg.guardian && !paused) com.w2018.procmanager.service.GuardService.start(app)
+        else com.w2018.procmanager.service.GuardService.stop(app)
     }
 
-    /** 首页/通知栏统一的「暂停 / 恢复守护」：暂停时引擎停止扫描（保留前台服务用于展示与恢复）。 */
+    fun setGuardian(v: Boolean) {
+        // 切换「前台服务保活」偏好；是否真正运行还取决于是否处于暂停
+        setCfg { it.copy(guardian = v) }
+        reconcileService()
+        if (v && !paused) com.w2018.procmanager.core.GuardRuntime.requestKick?.invoke()
+    }
+
+    /**
+     * 首页/通知栏统一的「暂停 / 恢复守护」。
+     * 暂停 = 关闭监控服务：停掉前台服务（GuardService）+ 停止引擎扫描（看门狗），无障碍服务保持不动；恢复时按 guardian 偏好重启。
+     */
     fun togglePause() {
-        val next = !paused
-        paused = next
-        com.w2018.procmanager.core.GuardRuntime.paused.value = next
-        if (!next) {
-            if (!cfg.guardian) setCfg { it.copy(guardian = true) }
-            com.w2018.procmanager.service.GuardService.start(app)
-            com.w2018.procmanager.core.GuardRuntime.requestKick?.invoke()
-        } else {
-            // 保留前台服务（通知栏显示「已暂停」并可从通知栏/首页恢复），引擎因 paused 不再扫描
-            com.w2018.procmanager.service.GuardService.start(app)
-        }
+        paused = !paused
+        com.w2018.procmanager.core.GuardRuntime.paused.value = paused
+        reconcileService()
+        if (!paused) com.w2018.procmanager.core.GuardRuntime.requestKick?.invoke()
     }
 
     /** 规则是否有未保存的改动（用于「规则」Tab 上的未保存小标志）。 */
@@ -625,5 +626,6 @@ class AppUi(val app: ProcApp) {
         scope.launch { EventLog.events.collect { logs = it } }
         scope.launch { EventHub.accessibilityConnected.collect { a11y = it } }
         scope.launch { com.w2018.procmanager.core.GuardRuntime.paused.collect { paused = it } }
+        scope.launch { com.w2018.procmanager.core.GuardRuntime.running.collect { serviceRunning = it } }
     }
 }

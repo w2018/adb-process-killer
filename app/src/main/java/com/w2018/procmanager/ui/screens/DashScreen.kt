@@ -170,8 +170,8 @@ fun DashScreen(ui: AppUi, onOpenSettings: () -> Unit = {}, onOpenLogs: (String) 
 
         // 状态三卡
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatusCard("shield", "前台服务", if (ui.cfg.guardian) "运行中" else "已停止", ui.cfg.guardian, Modifier.weight(1f))
-            StatusCard("activity", "看门狗", if (ui.cfg.watchdog) "监控中" else "已暂停", ui.cfg.watchdog, Modifier.weight(1f))
+            StatusCard("shield", "前台服务", when { ui.paused -> "已暂停"; !ui.serviceRunning -> "已停止"; else -> "运行中" }, ui.serviceRunning && !ui.paused, Modifier.weight(1f))
+            StatusCard("activity", "看门狗", if (ui.paused) "已暂停" else if (ui.cfg.watchdog) "监控中" else "已关闭", !ui.paused && ui.cfg.watchdog, Modifier.weight(1f))
             StatusCard("zap", "权限通道", if (ui.channelReady) ui.channelLabel else "未连接", ui.channelReady, Modifier.weight(1f))
         }
         if (!ui.a11y) {

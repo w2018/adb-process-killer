@@ -20,8 +20,8 @@ android {
         applicationId = "com.w2018.procmanager"
         minSdk = 26
         targetSdk = 35
-        versionCode = 39
-        versionName = "0.6.1"
+        versionCode = 40
+        versionName = "0.6.2"
         // 无原生库，保持全 ABI 以兼容 arm/x86 模拟器
     }
 
