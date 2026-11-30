@@ -129,7 +129,7 @@ fun DashScreen(ui: AppUi, onOpenSettings: () -> Unit = {}, onOpenLogs: (String) 
                             .padding(horizontal = 6.dp, vertical = 2.dp))
                 }
                 Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (ui.cfg.guardian) PulseDot(C.success, 7) else DotM(C.danger, 7)
+                    if (!ui.paused) PulseDot(C.success, 7) else DotM(C.danger, 7)
                     Spacer(Modifier.width(6.dp))
                     val chText = when {
                         !ui.channelReady -> "未连接"
@@ -140,7 +140,7 @@ fun DashScreen(ui: AppUi, onOpenSettings: () -> Unit = {}, onOpenLogs: (String) 
                         else -> ui.channelLabel
                     }
                     Text(
-                        (if (ui.cfg.guardian) "守护运行中" else "守护已暂停") + " · " + chText,
+                        (if (ui.paused) "守护已暂停" else "守护运行中") + " · " + chText,
                         color = C.text2, fontSize = 12.sp,
                     )
                 }
@@ -250,9 +250,10 @@ fun DashScreen(ui: AppUi, onOpenSettings: () -> Unit = {}, onOpenLogs: (String) 
                 if (!ui.channelReady) { toast.show("未连接权限通道，请先在设置中连接"); return@QuickItem }
                 showFreeze = true
             } }
-            Box(Modifier.weight(1f)) { QuickItem("power", if (ui.cfg.guardian) "暂停守护" else "恢复守护", C.danger) {
-                ui.setGuardian(!ui.cfg.guardian)
-                toast.show(if (ui.cfg.guardian) "守护已恢复" else "守护已暂停")
+            Box(Modifier.weight(1f)) { QuickItem("power", if (ui.paused) "恢复守护" else "暂停守护", C.danger) {
+                val willResume = ui.paused
+                ui.togglePause()
+                toast.show(if (willResume) "守护已恢复" else "守护已暂停")
             } }
         }
         Spacer(Modifier.height(16.dp))

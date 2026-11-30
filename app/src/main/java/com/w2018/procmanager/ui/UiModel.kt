@@ -129,6 +129,10 @@ class AppUi(val app: ProcApp) {
     var refreshing by mutableStateOf(false); private set
     /** 首次实时数据是否已就绪（用于首页加载动画；渠道未连接时以拿到内存为准）。 */
     var firstLoaded by mutableStateOf(false); private set
+    /** 守护是否处于暂停（唯一可信源，首页/通知栏/设置联动）。 */
+    var paused by mutableStateOf(false); private set
+    /** 首次加载起始时间，用于超时兜底（避免远程 ADB 慢采集时一直转圈）。 */
+    private var loadStartAt = 0L
     var a11y by mutableStateOf(false); private set
     /** 内存使用率历史（近 12 次刷新），用于趋势图真实数据。 */
     var memHistory by mutableStateOf<List<Float>>(emptyList()); private set
@@ -181,7 +185,23 @@ class AppUi(val app: ProcApp) {
     suspend fun refresh(lite: Boolean = false) {
         refreshing = true
         try {
+            if (snapshot == null && cachedFull == null && loadStartAt == 0L) {
+                loadStartAt = System.currentTimeMillis()
+            }
             if (!lite) {
+                // 首次尚无完整快照时，先用便宜数据渲染一帧，避免页面长时间空白/转圈（不跑 top/dumpsys）
+                if (cachedFull == null && snapshot == null) {
+                    val quick = runCatching {
+                        com.w2018.procmanager.data.model.Snapshot(
+                            app.repo.apps(), emptyList(), app.repo.memInfoCheap(),
+                            com.w2018.procmanager.data.model.CpuInfo.EMPTY, System.currentTimeMillis()
+                        )
+                    }.getOrNull()
+                    if (quick != null) {
+                        snapshot = quick
+                        if (quick.mem.totalKb > 0) firstLoaded = true
+                    }
+                }
                 val s = app.repo.snapshot(lite = false)
                 snapshot = s; cachedFull = s
             } else {
@@ -205,11 +225,13 @@ class AppUi(val app: ProcApp) {
         } catch (e: Throwable) {
             android.util.Log.w("ProcKiller", "refresh() failed: " + e, e)
         }
-        // 首次数据就绪判定：拿到内存且（进程列表非空 或 渠道未连接时无进程可采）即认为就绪
+        // 首次数据就绪判定：拿到内存即认为就绪；若长时间（>8s）仍无数据也强制结束加载态，显示已有/占位数据
         run {
             val s = snapshot
-            if (!firstLoaded && s != null && s.mem.totalKb > 0 && (s.processes.isNotEmpty() || !channelReady)) {
-                firstLoaded = true
+            if (!firstLoaded) {
+                val memOk = s != null && s.mem.totalKb > 0
+                val timedOut = loadStartAt > 0 && System.currentTimeMillis() - loadStartAt > 8000L
+                if (memOk || timedOut) firstLoaded = true
             }
         }
         // 兜底：即使采集抛异常也要有一个可用快照，保证界面不整体归零（至少显示应用/内存）
@@ -290,10 +312,27 @@ class AppUi(val app: ProcApp) {
         // 守护服务与看门狗是独立概念：这里只切换前台守护服务，不强制联动看门狗（PM-02）
         setCfg { it.copy(guardian = v) }
         if (v) {
+            com.w2018.procmanager.core.GuardRuntime.paused.value = false; paused = false
             com.w2018.procmanager.service.GuardService.start(app)
             com.w2018.procmanager.core.GuardRuntime.requestKick?.invoke()
         } else {
+            com.w2018.procmanager.core.GuardRuntime.paused.value = true; paused = true
             com.w2018.procmanager.service.GuardService.stop(app)
+        }
+    }
+
+    /** 首页/通知栏统一的「暂停 / 恢复守护」：暂停时引擎停止扫描（保留前台服务用于展示与恢复）。 */
+    fun togglePause() {
+        val next = !paused
+        paused = next
+        com.w2018.procmanager.core.GuardRuntime.paused.value = next
+        if (!next) {
+            if (!cfg.guardian) setCfg { it.copy(guardian = true) }
+            com.w2018.procmanager.service.GuardService.start(app)
+            com.w2018.procmanager.core.GuardRuntime.requestKick?.invoke()
+        } else {
+            // 保留前台服务（通知栏显示「已暂停」并可从通知栏/首页恢复），引擎因 paused 不再扫描
+            com.w2018.procmanager.service.GuardService.start(app)
         }
     }
 
@@ -585,5 +624,6 @@ class AppUi(val app: ProcApp) {
         }
         scope.launch { EventLog.events.collect { logs = it } }
         scope.launch { EventHub.accessibilityConnected.collect { a11y = it } }
+        scope.launch { com.w2018.procmanager.core.GuardRuntime.paused.collect { paused = it } }
     }
 }
