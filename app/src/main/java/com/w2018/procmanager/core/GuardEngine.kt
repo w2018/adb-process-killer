@@ -23,6 +23,7 @@ import com.w2018.procmanager.core.rule.Rule
 import com.w2018.procmanager.core.rule.RuleContext
 import com.w2018.procmanager.core.rule.WakeBlockRule
 import com.w2018.procmanager.data.model.MemInfo
+import com.w2018.procmanager.data.model.ProcInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -114,6 +115,15 @@ class GuardEngine(private val app: ProcApp) {
         job = null
         GuardRuntime.requestClean = null
         GuardRuntime.requestKick = null
+    }
+
+    /** 用户应用进程（按安装信息判定系统/用户，兼容各机型 ps USER 字段差异）。 */
+    private fun userProcsOf(snap: com.w2018.procmanager.data.model.Snapshot): List<com.w2018.procmanager.data.model.ProcInfo> {
+        val sys = snap.apps.filter { it.isSystem }.map { it.packageName }.toHashSet()
+        return snap.processes.filter { p ->
+            p.packageName.isNotBlank() && p.packageName != "android" &&
+                p.packageName !in sys && !p.name.startsWith("[")
+        }
     }
 
     private fun computeProtected(): Set<String> {
@@ -213,8 +223,12 @@ class GuardEngine(private val app: ProcApp) {
             val snap = app.repo.snapshot()
             app.stats.addScan()
             val now = System.currentTimeMillis()
-            val fg = EventHub.foregroundPackage.value
-            val procs = snap.processes.filter { it.user.startsWith("u0_") && it.packageName.isNotBlank() }
+            // 前台判定：优先用「当前 Resume 的 Activity 包名」(dumpsys activities，独立可靠)，
+            // 缺失时退回无障碍服务的 foregroundPackage。
+            val resumed = runCatching { app.repo.currentForegroundPackage() }.getOrNull()
+            val fg = resumed ?: EventHub.foregroundPackage.value
+            val procs = userProcsOf(snap)
+            val fgPkgs = foregroundPkgsOf(procs, fg)
             val present = procs.map { it.packageName }.toHashSet()
             // 自启动识别：本次新出现、非前台、非本应用、非系统、非白名单的用户进程 → 记一次自启动
             if (prevPkgs.isNotEmpty()) {
@@ -228,7 +242,7 @@ class GuardEngine(private val app: ProcApp) {
             prevPkgs = present
             bgSince.keys.retainAll { it in present }
             for (p in procs) {
-                if (p.isForeground || p.packageName == fg) bgSince.remove(p.packageName)
+                if (p.packageName in fgPkgs) bgSince.remove(p.packageName)
                 else bgSince.putIfAbsent(p.packageName, now)
             }
             val (bLow, tHigh) = batteryState()
@@ -238,7 +252,7 @@ class GuardEngine(private val app: ProcApp) {
                 memPressure = memPressureOf(snap.mem),
                 batteryLow = bLow, tempHigh = tHigh)
             val candidates = rules.filter { it.enabled(app.settings) }.flatMap { it.evaluate(ctx) }
-            val killed = execute(candidates, fg, now)
+            val killed = execute(candidates, fg, fgPkgs, now)
             if (killed == 0 && eventDriven && now - lastEventLog > 8_000L) {
                 lastEventLog = now
                 EventLog.add(LogType.SCAN, "事件触发扫描", "前台切换 · 待机省电")
@@ -252,12 +266,13 @@ class GuardEngine(private val app: ProcApp) {
         }
     }
 
-    private suspend fun execute(candidates: List<KillCandidate>, fg: String?, now: Long): Int {
+    private suspend fun execute(candidates: List<KillCandidate>, fg: String?, fgPkgs: Set<String>, now: Long): Int {
         if (candidates.isEmpty()) return 0
         val chosen = LinkedHashMap<String, KillCandidate>()
         val cooldownMs = app.settings.cooldownSec * 1000L
         for (c in candidates) {
-            if (c.pkg == fg) continue
+            // 整包级前台保护：只要该包有任一进程处于前台/顶端，就绝不 force-stop（避免多进程应用误杀前台）
+            if (c.pkg == fg || c.pkg in fgPkgs) continue
             if (c.pkg in protected || app.settings.isWhitelisted(c.pkg)) continue
             if (!autoKillable(c.pkg)) continue
             val lk = lastKilled[c.pkg]
@@ -296,12 +311,14 @@ class GuardEngine(private val app: ProcApp) {
     suspend fun prepareScan(): ScanPrep {
         val snap = app.repo.snapshot(lite = true)
         val now = System.currentTimeMillis()
-        val fg = EventHub.foregroundPackage.value
-        val procs = snap.processes.filter { it.user.startsWith("u0_") && it.packageName.isNotBlank() }
+        val resumed = runCatching { app.repo.currentForegroundPackage() }.getOrNull()
+        val fg = resumed ?: EventHub.foregroundPackage.value
+        val procs = userProcsOf(snap)
+        val fgPkgs = foregroundPkgsOf(procs, fg)
         val present = procs.map { it.packageName }.toHashSet()
         bgSince.keys.retainAll { it in present }
         for (p in procs) {
-            if (p.isForeground || p.packageName == fg) bgSince.remove(p.packageName)
+            if (p.packageName in fgPkgs) bgSince.remove(p.packageName)
             else bgSince.putIfAbsent(p.packageName, now)
         }
         val (bLow, tHigh) = batteryState()
@@ -316,7 +333,7 @@ class GuardEngine(private val app: ProcApp) {
         val cooldownMs = app.settings.cooldownSec * 1000L
         val hits = candidates
             .filter { c ->
-                c.pkg != fg && c.pkg !in protected && !app.settings.isWhitelisted(c.pkg) &&
+                c.pkg !in fgPkgs && c.pkg != fg && c.pkg !in protected && !app.settings.isWhitelisted(c.pkg) &&
                     autoKillable(c.pkg) &&
                     (lastKilled[c.pkg]?.let { now - it < cooldownMs } != true)
             }
@@ -329,12 +346,46 @@ class GuardEngine(private val app: ProcApp) {
             .map { ScanTarget(it.packageName, it.label, memMap[it.packageName] ?: 0L, it.isSystem) }
             .distinctBy { it.pkg }
             .sortedByDescending { it.memKb }
-        return ScanPrep(targets, hits)
+        // 除「规则命中」外，把其余仍在运行的后台用户进程也纳入扫描结果（reason=后台运行中），
+        // 避免规则阈值未命中时「立即扫描」看起来什么都扫不出来。规则命中项排在前。
+        // 用户要求：只要「属于监控范围内的 App」有进程在运行，就应在扫描结果中显示，
+        // 不再限定前台/后台或是否达阈值。规则命中项沿用其具体原因并排在最前，
+        // 其余运行中的受管应用标注「前台运行中 / 后台运行中」。
+        val ruleByPkg = hits.associateBy { it.pkg }
+        val running = procs
+            .filter {
+                it.packageName.isNotBlank() && it.packageName != app.packageName &&
+                    it.packageName !in protected && !app.settings.isWhitelisted(it.packageName) &&
+                    autoKillable(it.packageName)
+            }
+            .groupBy { it.packageName }
+            .map { (pkg, list) ->
+                val mem = list.sumOf { if (it.pssKb > 0) it.pssKb else it.rssKb }
+                val rh = ruleByPkg[pkg]
+                val isFg = list.any { it.isForeground }
+                KillCandidate(
+                    pkg = pkg,
+                    pid = list.first().pid,
+                    reason = rh?.reason ?: if (isFg) "前台运行中" else "后台运行中",
+                    freedKb = rh?.freedKb ?: mem
+                )
+            }
+            .distinctBy { it.pkg }
+        val ruleHits = running.filter { it.pkg in ruleByPkg }
+        val others = running.filter { it.pkg !in ruleByPkg }.sortedByDescending { it.freedKb }
+        val allHits = ruleHits + others
+        return ScanPrep(targets, allHits)
     }
 
     /** 对指定候选逐项执行清理（来自“立即扫描”弹窗选择）。 */
     suspend fun killCandidates(list: List<KillCandidate>): Pair<Int, Long> {
-        val chosen = list.distinctBy { it.pkg }
+        // 安全兜底：即使调用方把「前台运行中」项一并传入，也绝不清理当前前台/顶端应用。
+        val fgNow = runCatching { app.repo.currentForegroundPackage() }.getOrNull()
+            ?: EventHub.foregroundPackage.value
+        val chosen = list.distinctBy { it.pkg }.filter {
+            it.pkg != fgNow && !it.reason.contains("前台运行中") &&
+                it.pkg !in protected && !app.settings.isWhitelisted(it.pkg) && autoKillable(it.pkg)
+        }
         if (chosen.isEmpty()) return 0 to 0L
         val now = System.currentTimeMillis()
         val pkgs = chosen.map { it.pkg }
@@ -360,11 +411,14 @@ class GuardEngine(private val app: ProcApp) {
         try {
             val snap = app.repo.snapshot()
             val now = System.currentTimeMillis()
-            val fg = EventHub.foregroundPackage.value
-            val chosen = snap.processes.filter {
-                it.user.startsWith("u0_") && it.packageName.isNotBlank() &&
-                    // 手动「一键清理」：仅排除真正前台(adj<=100)，允许清理可感知(200)后台进程，避免用户点了清不动
-                    it.oomCur > 100 && it.packageName != fg &&
+            val resumed = runCatching { app.repo.currentForegroundPackage() }.getOrNull()
+            val fg = resumed ?: EventHub.foregroundPackage.value
+            val allProcs = userProcsOf(snap)
+            val fgPkgs = foregroundPkgsOf(allProcs, fg)
+            // 用 userProcsOf 按安装信息判定用户进程（兼容 ps USER 为数字 uid 的机型）；
+            // 手动「一键清理」排除整包前台（fgPkgs）与未知 oom，可清理 VISIBLE(100)/PERCEPTIBLE(200) 等后台进程。
+            val chosen = allProcs.filter {
+                it.packageName.isNotBlank() && it.oomCur > 0 && it.packageName !in fgPkgs &&
                     it.packageName !in protected && !app.settings.isWhitelisted(it.packageName) &&
                     autoKillable(it.packageName)
             }
@@ -392,6 +446,14 @@ class GuardEngine(private val app: ProcApp) {
     }
 
     private fun label(pkg: String): String = app.repo.appMap()[pkg]?.label ?: pkg
+
+    /** 计算「前台包集合」：包含当前 Resume 的包 + 任一进程被判定为前台的包（整包保护）。 */
+    private fun foregroundPkgsOf(procs: List<ProcInfo>, fg: String?): Set<String> {
+        val s = HashSet<String>()
+        if (!fg.isNullOrBlank()) s.add(fg)
+        for (p in procs) if (p.isForeground && p.packageName.isNotBlank()) s.add(p.packageName)
+        return s
+    }
 
     /**
      * 自动/批量清理的可执行判定：避免误杀系统关键进程。

@@ -406,7 +406,8 @@ private fun ResultRow(c: KillCandidate) {
             Text(c.pkg, color = C.text, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${c.reason} · 约释放 ${c.freedKb / 1024}MB", color = C.text2, fontSize = 10.sp, maxLines = 1)
         }
-        Text("可清理", color = C.danger, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        val isFg = c.reason.contains("前台运行中")
+        Text(if (isFg) "运行中" else "可清理", color = if (isFg) C.success else C.danger, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 

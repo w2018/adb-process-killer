@@ -2,6 +2,11 @@ package com.w2018.procmanager.ui.screens
 
 import android.content.Intent
 import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -60,7 +65,31 @@ fun SettingsScreen(ui: AppUi) {
     var showAbout by remember { mutableStateOf(false) }
     var showAutoStart by remember { mutableStateOf(false) }
     var showDeep by remember { mutableStateOf(false) }
+    var pendingImport by remember { mutableStateOf<String?>(null) }
     val ctx = LocalContext.current
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val json = com.w2018.procmanager.data.ConfigBackup.exportJson(ctx)
+                ctx.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                Toast.makeText(ctx, "配置已导出", Toast.LENGTH_SHORT).show()
+            }.onFailure { Toast.makeText(ctx, "导出失败：${it.message}", Toast.LENGTH_LONG).show() }
+        }
+    }
+    val importPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val text = runCatching {
+                ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()
+            if (text.isNullOrBlank()) Toast.makeText(ctx, "读取失败或文件为空", Toast.LENGTH_SHORT).show()
+            else pendingImport = text
+        }
+    }
 
     Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
         Column(Modifier.padding(top = 20.dp, bottom = 14.dp)) {
@@ -258,7 +287,19 @@ fun SettingsScreen(ui: AppUi) {
             RowItem("power", "后台自启管理", "禁止应用后台自启（限制后台运行，不影响前台）", "") { showAutoStart = true }
             RowItem("lock", "后台深度限制", "限制后台运行 / 唤醒锁 / 前台服务（AppOps）", "${ui.bgLimited.size} 个") { showDeep = true }
             SetDivider()
-            RowItem("info", "关于进程杀手", "版本 0.3.4 · Shizuku / ADB", "") { showAbout = true }
+            RowItem("info", "关于进程杀手", "版本 0.5.0 · Shizuku / ADB", "") { showAbout = true }
+        }
+
+        // ---------------- 备份与恢复 ----------------
+        SetGroupLabel("备份与恢复")
+        SetGroupCard {
+            RowItem("storage", "导出规则配置", "备份全部规则 / 开关 / 名单为 JSON 文件", "") {
+                exportLauncher.launch("prockiller-config-${System.currentTimeMillis()}.json")
+            }
+            SetDivider()
+            RowItem("refresh", "导入规则配置", "从 JSON 文件恢复（覆盖当前全部配置）", "") {
+                importPicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+            }
         }
         Text("省电设计：非精确闹钟周期唤醒 · 短时持锁及时释放 · 调用频率上限 · 无变化跳过处理",
             color = C.muted, fontSize = 10.sp, modifier = Modifier.padding(top = 10.dp), lineHeight = 15.sp)
@@ -268,6 +309,26 @@ fun SettingsScreen(ui: AppUi) {
     if (showAbout) AboutDialog { showAbout = false }
     if (showAutoStart) AutoStartDialog(ui) { showAutoStart = false }
     if (showDeep) DeepLimitDialog(ui) { showDeep = false }
+
+    pendingImport?.let { text ->
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text("确认导入配置", color = C.text) },
+            text = { Text("将用该文件覆盖当前全部规则与设置（白名单 / 监控名单 / 单应用规则 / 开关等），是否继续？", color = C.text2) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val n = com.w2018.procmanager.data.ConfigBackup.importJson(ctx, text)
+                    pendingImport = null
+                    if (n >= 0) {
+                        ui.reloadAll()
+                        Toast.makeText(ctx, "已导入 $n 项配置", Toast.LENGTH_SHORT).show()
+                    } else Toast.makeText(ctx, "导入失败：文件格式不正确", Toast.LENGTH_LONG).show()
+                }) { Text("覆盖导入", color = C.accent) }
+            },
+            dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("取消", color = C.text2) } },
+            containerColor = C.card
+        )
+    }
 }
 
 @Composable
@@ -478,7 +539,7 @@ private fun AboutDialog(onClose: () -> Unit) {
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text("进程杀手", color = C.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("版本 0.3.4", color = C.text2, fontSize = 11.sp)
+                    Text("版本 0.5.0", color = C.text2, fontSize = 11.sp)
                 }
             }
             Text("面向旧设备的后台进程治理工具：通过 Shizuku / 无线 ADB 获得 shell 权限，读取并管理（含系统应用）后台进程，按规则自动清理以降低发热与卡顿。所有操作仅限「读取进程 / 冻结停用 / 终止运行」，不会卸载应用或清除数据。",

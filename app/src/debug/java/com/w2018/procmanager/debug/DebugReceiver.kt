@@ -45,8 +45,45 @@ class DebugReceiver : BroadcastReceiver() {
                     Log.i("ProcDbg", "guard stopped")
                     return@launch
                 }
-                if (cmd == "FG") {
-                    Log.i("ProcDbg", "FG pkg=${com.w2018.procmanager.core.EventHub.foregroundPackage.value} a11y=${com.w2018.procmanager.core.EventHub.accessibilityConnected.value} running=${com.w2018.procmanager.core.GuardRuntime.running.value}")
+                if (cmd == "FG" || cmd == "FG2") {
+                    runCatching { app.channels.autoConnect() }
+                    val resumed = runCatching { app.repo.currentForegroundPackage() }.getOrNull()
+                    Log.i("ProcDbg", "FG resumed=$resumed a11yPkg=${com.w2018.procmanager.core.EventHub.foregroundPackage.value} a11y=${com.w2018.procmanager.core.EventHub.accessibilityConnected.value} running=${com.w2018.procmanager.core.GuardRuntime.running.value}")
+                    return@launch
+                }
+                if (cmd == "EXPORT_CFG") {
+                    val f = java.io.File(context.filesDir, "config_backup.json")
+                    val js = com.w2018.procmanager.data.ConfigBackup.exportJson(context)
+                    f.writeText(js)
+                    Log.i("ProcDbg", "EXPORT_CFG len=${js.length} path=${f.absolutePath}")
+                    return@launch
+                }
+                if (cmd == "IMPORT_CFG") {
+                    val f = java.io.File(context.filesDir, "config_backup.json")
+                    val txt = if (f.exists()) f.readText() else ""
+                    val n = com.w2018.procmanager.data.ConfigBackup.importJson(context, txt)
+                    val sp = context.getSharedPreferences("proc_settings", Context.MODE_PRIVATE)
+                    Log.i("ProcDbg", "IMPORT_CFG n=$n cfg_mem=${sp.getInt("cfg_mem", -1)} cfg_scan=${sp.getInt("cfg_scan", -1)} whitelist=${sp.getStringSet("whitelist", emptySet())?.size} mon=${sp.getStringSet("monitored", emptySet())?.size}")
+                    return@launch
+                }
+                if (cmd == "SCAN") {
+                    app.channels.autoConnect()
+                    val lite = app.repo.snapshot(lite = true)
+                    val w = lite.processes.filter { it.packageName == "com.wuling.app" }
+                    Log.i("ProcDbg", "SCAN-lite procs=${lite.processes.size} monitorMode=${app.settings.monitorMode} wuling=${w.size} ${w.joinToString { "oom=${it.oomCur} fg=${it.isForeground}" }}")
+                    val prep = app.engine.prepareScan()
+                    Log.i("ProcDbg", "SCAN targets=${prep.targets.size} hits=${prep.hits.size}")
+                    prep.hits.take(15).forEach {
+                        Log.i("ProcDbg", "HIT ${it.pkg} mem=${it.freedKb/1024}MB reason=${it.reason}")
+                    }
+                    return@launch
+                }
+                if (cmd == "CLEANSCAN") {
+                    app.channels.autoConnect()
+                    val prep = app.engine.prepareScan()
+                    Log.i("ProcDbg", "CLEANSCAN hits=${prep.hits.size} ${prep.hits.take(8).joinToString { "${it.pkg}(${it.reason})" }}")
+                    val (n, freed) = app.engine.killCandidates(prep.hits)
+                    Log.i("ProcDbg", "CLEANSCAN killed=$n freedMB=${freed/1024}")
                     return@launch
                 }
                 if (cmd == "SNAP") {

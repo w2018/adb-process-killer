@@ -159,6 +159,22 @@ class AppUi(val app: ProcApp) {
         killCounts = app.stats.killCounts()
     }
 
+    /** 导入配置后，从 SharedPreferences 重新载入全部 UI 状态（规则/名单/主题等）。 */
+    fun reloadAll() {
+        cfg = Cfg.from(app.settings)
+        rulesDirty = false; rulesDraft = null
+        monitored = app.settings.monitored
+        whitelist = app.settings.whitelist
+        bgStopSet = app.settings.bgStopPkgs
+        frozen = app.settings.frozenPkgs
+        bgRestricted = app.settings.autoStartBlocked
+        bgLimited = app.settings.bgLimited
+        runCatching { com.w2018.procmanager.ui.theme.ThemeState.mode = app.settings.themeMode }
+        reloadStats()
+        refreshBoot()
+        ruleRev++
+    }
+
     suspend fun refresh(lite: Boolean = false) {
         refreshing = true
         try {

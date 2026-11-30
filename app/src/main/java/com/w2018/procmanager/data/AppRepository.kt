@@ -364,9 +364,12 @@ class AppRepository(
             val oom = oomMap[pid] ?: Int.MIN_VALUE
             val isSystem = info?.isSystem
                 ?: (user == "root" || user == "system" || name.startsWith("["))
+            // 仅「真正前台/顶端」进程（adj<=0，如 TOP=0）才算前台。
+            // 注意 adj=100(VISIBLE，如持有绑定服务的后台应用) 与 200(PERCEPTIBLE) 都属于后台，
+            // 否则像抖音这类后台但仍 adj=100 的应用会被误判为前台而永不被清理/被标“前台运行”。
             val isForeground = when {
                 oom == Int.MIN_VALUE -> false
-                else -> oom <= 200
+                else -> oom <= 0
             }
             out.add(
                 ProcInfo(
@@ -394,6 +397,29 @@ class AppRepository(
         }
         out.sortByDescending { it.rssKb }
         out
+    }
+
+    /**
+     * 读取当前真正前台（顶端 Resume）的包名。作为前台判定的独立可靠来源：
+     * 不依赖无障碍服务是否开启，也不受 dumpsys activity processes 的 oom 解析成败影响，
+     * 从而避免「应用明明在前台却被按后台规则清理」。
+     */
+    suspend fun currentForegroundPackage(): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val r = channels.run("dumpsys activity activities", timeoutMs = 8000)
+            val text = r.stdout
+            if (text.isBlank()) return@runCatching null
+            val pkgRe = Regex("([a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z0-9_]+)+)/[A-Za-z0-9_.]+")
+            for (raw in text.lineSequence()) {
+                val line = raw.trim()
+                if (line.contains("topResumedActivity") || line.contains("mResumedActivity") ||
+                    line.contains("ResumedActivity:") || line.contains("mFocusedApp")
+                ) {
+                    pkgRe.find(line)?.let { return@runCatching it.groupValues[1] }
+                }
+            }
+            null
+        }.getOrNull()
     }
 
     /** 解析 ps ELAPSED：MM:SS / HH:MM:SS / D-HH:MM:SS，返回秒。 */
@@ -452,7 +478,8 @@ class AppRepository(
 
     private fun parseOom(text: String, into: MutableMap<Int, Int>) {
         var currentPid = -1
-        val headRe = Regex("ProcessRecord\\{[0-9a-f]+ (\\d+):")
+        // 兼容不同 ROM/版本：ProcessRecord{<hash> <pid>:...} 或 ProcessRecord{<hash> u0 <pid>:...}
+        val headRe = Regex("ProcessRecord\\{\\S+(?:\\s+u\\d+)?\\s+(\\d+):")
         val oomRe = Regex("oom adj:.*cur=(-?\\d+)")
         for (raw in text.lineSequence()) {
             val line = raw.trim()

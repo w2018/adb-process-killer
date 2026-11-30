@@ -91,9 +91,20 @@ fun DashScreen(ui: AppUi, onOpenSettings: () -> Unit = {}, onOpenLogs: (String) 
     val mem = snap?.mem
     val availGb = (mem?.availKb ?: 0L) / 1024f / 1024f
     val memPct = mem?.percent ?: 0f
-    val bgProcs = snap?.processes?.count { it.user.startsWith("u0_") && !it.isForeground } ?: 0
+    val bgProcs = snap?.processes?.count {
+        it.packageName.isNotBlank() && !it.isSystem && !it.isForeground
+    } ?: 0
     val cpuPct = snap?.cpu?.usedPercent ?: 0f
     val monCount = if (ui.cfg.monitorMode == "all") "全部" else "${ui.monitored.size}"
+    // 受管范围内、当前有进程在运行的应用数量（运行中/受管）
+    val managedSet = if (ui.cfg.monitorMode == "all")
+        (snap?.apps?.filter { !it.isSystem }?.map { it.packageName }?.toSet() ?: ui.monitored)
+    else ui.monitored
+    val managed = managedSet.size
+    val monRunning = snap?.processes?.asSequence()
+        ?.map { it.packageName }
+        ?.filter { it.isNotBlank() && it in managedSet }
+        ?.distinct()?.count() ?: 0
 
     Column(
         Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp).padding(bottom = 16.dp),
@@ -179,10 +190,14 @@ fun DashScreen(ui: AppUi, onOpenSettings: () -> Unit = {}, onOpenLogs: (String) 
         ) {
             Column {
                 Text("今日守护报告", color = C.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                val managed = if (ui.cfg.monitorMode == "all") (snap?.apps?.count { !it.isSystem } ?: ui.monitored.size) else ui.monitored.size
                 Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.Bottom) {
+                    // 受管/运行中：19/6 —— 受管数(大,主色) / 运行中数(略小,蓝色) 以字号+颜色区分
                     Text("$managed", color = C.accent, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
-                    Text(" 个应用受管", color = C.text2, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    Text("/", color = C.text2, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(bottom = 6.dp, start = 1.dp, end = 1.dp))
+                    Text("$monRunning", color = C.blue, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(bottom = 6.dp))
+                    Text(" 个应用受管 · 运行中", color = C.text2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(bottom = 6.dp))
                 }
                 Text("今日已自动清理 ${ui.blocked} 个应用", color = C.text2, fontSize = 11.5.sp)

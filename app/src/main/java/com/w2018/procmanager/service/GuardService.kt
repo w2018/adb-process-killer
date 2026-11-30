@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.w2018.procmanager.MainActivity
@@ -63,21 +64,28 @@ class GuardService : Service() {
                 )
                 if (!GuardRuntime.paused.value) GuardRuntime.requestKick?.invoke()
                 updateNotification()
+                toast(if (GuardRuntime.paused.value) "守护已暂停" else "守护已恢复")
             }
             ACTION_CLEAN -> {
                 scope.launch {
                     val cb = GuardRuntime.requestClean
                     if (cb == null) {
                         EventLog.add(LogType.KILL, "一键清理", "引擎尚未就绪")
+                        toast("引擎尚未就绪")
                     } else {
                         val (n, freed) = cb()
                         EventLog.add(LogType.KILL, "一键清理", "清理 $n 个进程，释放 ${freed / 1024} MB")
+                        toast(if (n == 0) "没有可清理的后台应用" else "已清理 $n 个应用，释放 ${freed / 1024} MB")
                     }
                     updateNotification()
                 }
             }
         }
         return START_STICKY
+    }
+
+    private fun toast(msg: String) {
+        runCatching { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
     }
 
     private fun updateNotification() {
@@ -112,15 +120,16 @@ class GuardService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // 用广播接收器承载按钮动作：避免从通知直接 startService 在部分机型/后台限制下失效
-        val toggleIntent = PendingIntent.getBroadcast(
+        // 按钮动作直接投递给前台服务自身（getForegroundService），由 onStartCommand 处理并即时刷新通知。
+        // 相比广播接收器，前台服务 PendingIntent 在后台受限/被系统代发的场景下更可靠。
+        val toggleIntent = PendingIntent.getForegroundService(
             this, 1,
-            Intent(this, GuardActionReceiver::class.java).setAction(ACTION_TOGGLE),
+            Intent(this, GuardService::class.java).setAction(ACTION_TOGGLE),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val cleanIntent = PendingIntent.getBroadcast(
+        val cleanIntent = PendingIntent.getForegroundService(
             this, 2,
-            Intent(this, GuardActionReceiver::class.java).setAction(ACTION_CLEAN),
+            Intent(this, GuardService::class.java).setAction(ACTION_CLEAN),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 

@@ -74,9 +74,23 @@ class RuleContext(
         return (if (p.enabled && p.cpu > 0) p.cpu else settings.cpuThreshold).toFloat()
     }
 
-    /** 全部普通应用进程（uid 以 u0_ 开头），避免误杀系统核心进程。 */
-    fun allUserProcesses(): List<ProcInfo> = snapshot.processes.filter {
-        it.user.startsWith("u0_") && it.packageName.isNotBlank()
+    /** 安装应用索引（供进程归属/系统判定，兼容各机型 USER 字段格式差异）。 */
+    private val appByPkg: Map<String, com.w2018.procmanager.data.model.AppInfo> by lazy {
+        snapshot.apps.associateBy { it.packageName }
+    }
+
+    /** 全部普通应用进程（用户应用），避免误杀系统核心/本应用。 */
+    fun allUserProcesses(): List<ProcInfo> = snapshot.processes.filter { p ->
+        if (p.packageName.isBlank() || p.packageName == "android" || p.name.startsWith("[")) return@filter false
+        val info = appByPkg[p.packageName]
+        val isUserApp = when {
+            info != null -> !info.isSystem
+            else -> {
+                val uid = p.user.toIntOrNull()
+                p.user.startsWith("u0_") || (uid != null && uid in 10000..19999)
+            }
+        }
+        isUserApp
     }
 
     /** 受监控名单约束的普通应用进程。 */
