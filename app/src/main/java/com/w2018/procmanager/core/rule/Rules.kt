@@ -2,42 +2,30 @@ package com.w2018.procmanager.core.rule
 
 import com.w2018.procmanager.data.SettingsStore
 
-/** 单应用「后台即停」：用户在应用详情开启后，该应用切入后台即刻终止。 */
-class PerAppRule : Rule {
-    override val id = "per_app"
-    override val name = "单应用后台即停"
-    override fun enabled(s: SettingsStore) = s.bgStopPkgs.isNotEmpty()
-    override fun evaluate(ctx: RuleContext): List<KillCandidate> {
-        val out = ArrayList<KillCandidate>()
-        for (p in ctx.allUserProcesses()) {
-            if (!ctx.isBgStopForced(p.packageName)) continue
-            if (p.packageName == ctx.foregroundPkg) continue
-            if (p.isForeground) continue
-            if (ctx.isProtected(p.packageName)) continue
-            out.add(KillCandidate(p.packageName, p.pid, "单应用后台即停", p.rssKb))
-        }
-        return out
-    }
-}
-
 /**
- * 单应用独立规则（与全局规则对齐）：对已启用「单应用独立规则」的应用，按其自身的
- * 内存 / CPU / 后台超时 / 关联唤醒子规则清理（阈值/开关均以本应用为准），并受保护时间约束。
- * 启用后该应用完全忽略全局规则；关闭则回落到全局规则。
+ * 单应用规则（统一机制）：一个应用的「单应用后台即停 / 独立阈值」全部由本规则处理，避免多套机制冲突。
+ * - 「后台运行立即停止」(bgStopPkgs)：该应用切入后台即刻终止（无保护时间）。
+ * - 「单应用独立规则」(PerAppCfg.enabled)：按其自身 内存/CPU/后台超时/关联唤醒 子规则清理，并受保护时间约束；
+ *   一旦启用则忽略全局规则，关闭则回落全局规则。
  */
 class PerAppThresholdRule : Rule {
     override val id = "per_app_threshold"
-    override val name = "单应用独立规则"
+    override val name = "单应用规则"
     override fun enabled(s: SettingsStore) = true
     override fun evaluate(ctx: RuleContext): List<KillCandidate> {
         val out = ArrayList<KillCandidate>()
         val windowMs = 120_000L
         for (p in ctx.allUserProcesses()) {
-            val cfg = ctx.perApp(p.packageName)
-            if (!cfg.enabled) continue
             if (p.packageName == ctx.foregroundPkg) continue
             if (ctx.isProtected(p.packageName)) continue
             if (p.isForeground) continue
+            // 「后台即停」：立即终止（无缓冲），与独立规则同源，避免两套开关相互打架
+            if (ctx.isBgStopForced(p.packageName)) {
+                out.add(KillCandidate(p.packageName, p.pid, "单应用·后台即停", ctx.pssOrRss(p)))
+                continue
+            }
+            val cfg = ctx.perApp(p.packageName)
+            if (!cfg.enabled) continue
             val idle = ctx.idleMs(p.packageName)
             val buf = ctx.bufMs(p.packageName)
             val used = ctx.pssOrRss(p)
@@ -73,7 +61,7 @@ class BackgroundTimeRule : Rule {
             if (minMs <= 0) continue
             val since = ctx.bgSince[p.packageName] ?: continue
             if (ctx.now - since >= minMs) {
-                out.add(KillCandidate(p.packageName, p.pid, "后台超时", p.rssKb))
+                out.add(KillCandidate(p.packageName, p.pid, "后台超时", ctx.pssOrRss(p)))
             }
         }
         return out
@@ -118,7 +106,7 @@ class CpuRule : Rule {
             if (ctx.idleMs(p.packageName) < ctx.bufMs(p.packageName)) continue // 后台缓冲时间未到
             val limit = ctx.cpuLimit(p.packageName)
             if (p.cpuPercent >= limit && p.cpuPercent > 0f) {
-                out.add(KillCandidate(p.packageName, p.pid, "CPU超限", p.rssKb))
+                out.add(KillCandidate(p.packageName, p.pid, "CPU超限", ctx.pssOrRss(p)))
             }
         }
         return out
@@ -158,6 +146,7 @@ class CacheIdleRule : Rule {
         for (p in ctx.appProcesses()) {
             if (p.packageName == ctx.foregroundPkg) continue
             if (ctx.isProtected(p.packageName)) continue
+            if (ctx.perAppOverrides(p.packageName)) continue // 单应用独立规则优先，全局增强规则不介入
             if (p.isForeground) continue
             if (p.oomCur < 700) continue // 仅缓存档及更空
             if (ctx.idleMs(p.packageName) < idleMs) continue
@@ -176,6 +165,7 @@ class MemPressureRule : Rule {
         if (!ctx.memPressure) return emptyList()
         return ctx.appProcesses()
             .filter { it.packageName != ctx.foregroundPkg && !ctx.isProtected(it.packageName) && !it.isForeground }
+            .filter { !ctx.perAppOverrides(it.packageName) }
             .filter { ctx.pssOrRss(it) >= 30L * 1024 }
             .sortedByDescending { ctx.pssOrRss(it) }
             .take(8)
@@ -194,6 +184,7 @@ class LowBatteryRule : Rule {
         for (p in ctx.appProcesses()) {
             if (p.packageName == ctx.foregroundPkg) continue
             if (ctx.isProtected(p.packageName)) continue
+            if (ctx.perAppOverrides(p.packageName)) continue // 单应用独立规则优先，全局增强规则不介入
             if (p.isForeground) continue
             if (ctx.idleMs(p.packageName) < 5 * 60_000L) continue
             out.add(KillCandidate(p.packageName, p.pid, "低电量/高温", ctx.pssOrRss(p)))

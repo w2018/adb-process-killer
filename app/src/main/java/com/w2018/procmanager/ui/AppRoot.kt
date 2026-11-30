@@ -63,6 +63,7 @@ import com.w2018.procmanager.ui.components.rememberConfirmState
 import com.w2018.procmanager.ui.components.rememberToastState
 import com.w2018.procmanager.ui.screens.AppDetailSheet
 import com.w2018.procmanager.ui.screens.AppsScreen
+import com.w2018.procmanager.ui.screens.CleanScreen
 import com.w2018.procmanager.ui.screens.DashScreen
 import com.w2018.procmanager.ui.screens.DeviceInfoScreen
 import com.w2018.procmanager.ui.screens.LogsScreen
@@ -108,6 +109,7 @@ fun AppRoot() {
     var showDevice by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
+    var cleaning by remember { mutableStateOf(false) }
 
     fun selectTab(t: Tab) {
         val i = pages.indexOf(t)
@@ -195,9 +197,13 @@ fun AppRoot() {
     LaunchedEffect(tab) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
+                // 进入「应用」页先拉一次完整数据，避免进程启停状态滞后（用户反馈应用启动/关闭列表不及时）
+                if (tab == Tab.APPS && !ui.refreshing) runCatching { ui.refresh(lite = false) }
+                val onApps = tab == Tab.APPS
                 val onDash = tab == Tab.DASH
-                delay(if (onDash) 2000 else 3500)
-                if (!ui.refreshing) runCatching { ui.refresh(lite = onDash) }
+                delay(when { onApps -> 3000; onDash -> 2000; else -> 5000 })
+                // 应用页需要最新进程状态→完整刷新；其它页轻量刷新（复用快照，省电）
+                if (!ui.refreshing) runCatching { ui.refresh(lite = !onApps) }
             }
         }
     }
@@ -205,6 +211,7 @@ fun AppRoot() {
     BackHandler(enabled = true) {
         when {
             scanning -> scanning = false
+            cleaning -> cleaning = false
             showLogs -> showLogs = false
             showDevice -> showDevice = false
             showSettings -> showSettings = false
@@ -229,7 +236,7 @@ fun AppRoot() {
                                 }
                             ) {
                                 when (pages[page]) {
-                                    Tab.DASH -> DashScreen(ui, onOpenSettings = { showSettings = true }, onOpenLogs = { f -> logFilterReq = f; showLogs = true }, onOpenScan = { scanning = true }, onOpenDevice = { showDevice = true })
+                                    Tab.DASH -> DashScreen(ui, onOpenSettings = { showSettings = true }, onOpenLogs = { f -> logFilterReq = f; showLogs = true }, onOpenScan = { scanning = true }, onOpenClean = { cleaning = true }, onOpenDevice = { showDevice = true })
                                     Tab.APPS -> AppsScreen(ui, appsFilter, { appsFilter = it }) { sheetPkg = it }
                                     Tab.RULES -> RulesScreen(ui)
                                     Tab.RANK -> RankScreen(ui, rankCat, { rankCat = it }, rankPeriod, { rankPeriod = it }) { sheetPkg = it }
@@ -257,6 +264,7 @@ fun AppRoot() {
                     }
                     sheetPkg?.let { AppDetailSheet(ui, it) { sheetPkg = null } }
                     if (scanning) ScanScreen(ui) { scanning = false }
+                    if (cleaning) CleanScreen(ui) { cleaning = false }
                     ToastHost(toast)
                     ConfirmHost(confirm)
                 }

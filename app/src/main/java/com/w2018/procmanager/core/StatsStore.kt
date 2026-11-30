@@ -25,7 +25,22 @@ class StatsStore(context: Context) {
                 putLong("freed", 0L)
                 putInt("scans", 0)
             }
+            pruneOldAutoKeys()
         }
+    }
+
+    /** 清理 31 天前的自启动按天分桶键（auto_yyyy-MM-dd_pkg），避免 SharedPreferences 无界增长（PM-15）。 */
+    private fun pruneOldAutoKeys() {
+        val cutoff = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+            .format(Date(System.currentTimeMillis() - 31L * 24 * 3600 * 1000))
+        val ed = sp.edit()
+        var any = false
+        for (k in sp.all.keys) {
+            if (!k.startsWith("auto_") || k.length < 16) continue
+            val d = k.substring(5, 15)
+            if (d < cutoff) { ed.remove(k); any = true }
+        }
+        if (any) ed.apply()
     }
 
     val day: String get() { ensureDay(); return today() }

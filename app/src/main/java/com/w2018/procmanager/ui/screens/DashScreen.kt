@@ -78,7 +78,7 @@ import com.w2018.procmanager.ui.theme.C
 import kotlinx.coroutines.launch
 
 @Composable
-fun DashScreen(ui: AppUi, onOpenSettings: () -> Unit = {}, onOpenLogs: (String) -> Unit = {}, onOpenScan: () -> Unit = {}, onOpenDevice: () -> Unit = {}) {
+fun DashScreen(ui: AppUi, onOpenSettings: () -> Unit = {}, onOpenLogs: (String) -> Unit = {}, onOpenScan: () -> Unit = {}, onOpenClean: () -> Unit = {}, onOpenDevice: () -> Unit = {}) {
     val toast = LocalToast.current
     val confirm = LocalConfirm.current
     val scope = rememberCoroutineScope()
@@ -174,6 +174,24 @@ fun DashScreen(ui: AppUi, onOpenSettings: () -> Unit = {}, onOpenLogs: (String) 
             StatusCard("activity", "看门狗", if (ui.cfg.watchdog) "监控中" else "已暂停", ui.cfg.watchdog, Modifier.weight(1f))
             StatusCard("zap", "权限通道", if (ui.channelReady) ui.channelLabel else "未连接", ui.channelReady, Modifier.weight(1f))
         }
+        if (!ui.a11y) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .background(C.blue.copy(alpha = 0.10f))
+                    .border(1.dp, C.blue.copy(alpha = 0.30f), RoundedCornerShape(12.dp))
+                    .clickable { onOpenSettings() }.padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Ic("accessibility", 16, C.blue)
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("开启无障碍可省电", color = C.blue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("用前台事件驱动扫描，显著降低后台轮询耗电", color = C.text2, fontSize = 10.5.sp)
+                }
+                Ic("chevron", 16, C.blue)
+            }
+        }
         Spacer(Modifier.height(14.dp))
 
         // Hero 今日报告
@@ -202,7 +220,7 @@ fun DashScreen(ui: AppUi, onOpenSettings: () -> Unit = {}, onOpenLogs: (String) 
                 }
                 Text("今日已自动清理 ${ui.blocked} 个应用", color = C.text2, fontSize = 11.5.sp)
                 Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    HeroStat("${ui.blocked}", "个", "今日清理应用", C.warn)
+                    HeroStat("${ui.batches}", "次", "今日清理次数", C.warn)
                     HeroStat(
                         if (ui.lastFreedKb > 0) "约 ${ui.lastFreedKb / 1024}" else "—",
                         if (ui.lastFreedKb > 0) "MB" else "",
@@ -221,7 +239,7 @@ fun DashScreen(ui: AppUi, onOpenSettings: () -> Unit = {}, onOpenLogs: (String) 
             Box(Modifier.weight(1f)) { QuickItem("zap", "一键清理", C.accent) {
                 if (!ui.channelReady) { toast.show("未连接权限通道，请先在设置中连接"); return@QuickItem }
                 confirm.show("确认清理后台?", "将终止当前所有后台应用进程，操作立即生效。") {
-                    scope.launch { toast.show(ui.cleanNow()) }
+                    onOpenClean()
                 }
             } }
             Box(Modifier.weight(1f)) { QuickItem("refresh", "立即扫描", C.blue) {
@@ -259,7 +277,7 @@ fun DashScreen(ui: AppUi, onOpenSettings: () -> Unit = {}, onOpenLogs: (String) 
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.weight(1f)) { MetricCard("grid", "后台进程", if (loading) "—" else "$bgProcs", "个", "非前台应用进程", false) }
-            Box(Modifier.weight(1f)) { MetricCard("clock", "扫描间隔", "${ui.cfg.scan}", "秒", "下次 ${ui.cfg.scan}s 后", true) }
+            Box(Modifier.weight(1f)) { MetricCard("clock", "扫描间隔", "${ui.cfg.scan}", "秒", "最小间隔 · 定时/事件触发", true) }
         }
         Spacer(Modifier.height(16.dp))
 
@@ -277,7 +295,7 @@ fun DashScreen(ui: AppUi, onOpenSettings: () -> Unit = {}, onOpenLogs: (String) 
         Spacer(Modifier.height(16.dp))
 
         SectionTitle("内存占用趋势", action = {
-            Text("最近 12 次采样", color = C.muted, fontSize = 11.sp)
+            Text("近 12 次 · 约2s/次", color = C.muted, fontSize = 11.sp)
         })
         MemoryChart(
             percent = memPct,
@@ -318,6 +336,7 @@ fun DashScreen(ui: AppUi, onOpenSettings: () -> Unit = {}, onOpenLogs: (String) 
 @Composable
 private fun FreezeManageDialog(ui: AppUi, ctx: android.content.Context, onClose: () -> Unit) {
     val toast = LocalToast.current
+    val confirm = LocalConfirm.current
     val scope = rememberCoroutineScope()
     var mode by remember { mutableStateOf("frozen") } // frozen | disabled | all
     var q by remember { mutableStateOf("") }
@@ -390,16 +409,26 @@ private fun FreezeManageDialog(ui: AppUi, ctx: android.content.Context, onClose:
                                 }
                                 if (off) {
                                     ProcButton(if (manualFrozen) "解除" else "启用", kind = BtnKind.Ghost, onClick = {
-                                        scope.launch {
-                                            val ok = ui.freezeApp(pkg, false)
-                                            toast.show(if (ok) "已启用 " + a.label else "操作失败，请检查权限通道")
+                                        confirm.show(
+                                            if (manualFrozen) "解除「${a.label}」冻结?" else "启用「${a.label}」?",
+                                            "通过 pm ${if (manualFrozen) "enable" else "disable-user --user 0"} 执行，可随时恢复。"
+                                        ) {
+                                            scope.launch {
+                                                val ok = ui.freezeApp(pkg, false)
+                                                toast.show(if (ok) "已启用 " + a.label else "操作失败，请检查权限通道")
+                                            }
                                         }
                                     })
                                 } else {
                                     ProcButton("冻结", kind = BtnKind.Danger, onClick = {
-                                        scope.launch {
-                                            val ok = ui.freezeApp(pkg, true)
-                                            toast.show(if (ok) "已冻结 " + a.label else "操作失败，请检查权限通道")
+                                        confirm.show(
+                                            "冻结「${a.label}」?",
+                                            "通过 pm disable-user --user 0 停用该应用（不卸载、不清数据），可随时解除。"
+                                        ) {
+                                            scope.launch {
+                                                val ok = ui.freezeApp(pkg, true)
+                                                toast.show(if (ok) "已冻结 " + a.label else "操作失败，请检查权限通道")
+                                            }
                                         }
                                     })
                                 }
@@ -514,10 +543,10 @@ private fun MemoryChart(percent: Float, history: List<Float>, totalMb: Long = 0L
                 }
             }
         }
-        // 时间轴：按真实采样间隔（约 1.2 秒/次）标注首时刻 / 采样数 / 当前时刻
+        // 时间轴：按首页采样间隔（约 2 秒/次）标注首时刻 / 采样数 / 当前时刻（PM-14）
         val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
         val nowMs = System.currentTimeMillis()
-        val firstMs = if (real.isNotEmpty()) nowMs - (real.size - 1).coerceAtLeast(0) * 1200L else nowMs
+        val firstMs = if (real.isNotEmpty()) nowMs - (real.size - 1).coerceAtLeast(0) * 2000L else nowMs
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(if (real.isNotEmpty()) fmt.format(Date(firstMs)) else "—", color = C.muted, fontSize = 9.sp)
             Text("${real.size} 次采样", color = C.muted, fontSize = 9.sp)

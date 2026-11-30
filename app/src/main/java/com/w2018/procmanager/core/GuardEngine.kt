@@ -17,7 +17,6 @@ import com.w2018.procmanager.core.rule.KillCandidate
 import com.w2018.procmanager.core.rule.LowBatteryRule
 import com.w2018.procmanager.core.rule.MemPressureRule
 import com.w2018.procmanager.core.rule.MemoryRule
-import com.w2018.procmanager.core.rule.PerAppRule
 import com.w2018.procmanager.core.rule.PerAppThresholdRule
 import com.w2018.procmanager.core.rule.Rule
 import com.w2018.procmanager.core.rule.RuleContext
@@ -66,7 +65,7 @@ class GuardEngine(private val app: ProcApp) {
     /** 上一次扫描时的用户进程集合，用于识别“新出现的后台进程”=自启动/被拉起。 */
     private var prevPkgs: Set<String> = emptySet()
     private val rules: List<Rule> = listOf(
-        PerAppRule(), PerAppThresholdRule(), BackgroundTimeRule(), MemoryRule(), CpuRule(), WakeBlockRule(),
+        PerAppThresholdRule(), BackgroundTimeRule(), MemoryRule(), CpuRule(), WakeBlockRule(),
         CacheIdleRule(), MemPressureRule(), LowBatteryRule()
     )
     private val scanTimes = ArrayDeque<Long>()
@@ -296,8 +295,10 @@ class GuardEngine(private val app: ProcApp) {
             }
             app.stats.addBlocked(chosen.size, freed)
             app.stats.addKills(chosen.values.map { it.pkg })
-            if (app.settings.notifyKillList) notifyKillList(chosen.values.map { label(it.pkg) }, freed)
-            else if (app.settings.notify) notifyAction("已清理 ${chosen.size} 个后台应用", "约释放 ${freed / 1024}MB · 看门狗自动执行")
+            if (app.settings.notify) {
+                if (app.settings.notifyKillList) notifyKillList(chosen.values.map { label(it.pkg) }, freed)
+                else notifyAction("已清理 ${chosen.size} 个后台应用", "约释放 ${freed / 1024}MB · 看门狗自动执行")
+            }
             return chosen.size
         }
         return 0
@@ -399,7 +400,7 @@ class GuardEngine(private val app: ProcApp) {
         }
         app.stats.addBlocked(chosen.size, freed)
         app.stats.addKills(chosen.map { it.pkg })
-        if (app.settings.notifyKillList) notifyKillList(chosen.map { label(it.pkg) }, freed)
+        if (app.settings.notify && app.settings.notifyKillList) notifyKillList(chosen.map { label(it.pkg) }, freed)
         return chosen.size to freed
     }
 
@@ -429,7 +430,7 @@ class GuardEngine(private val app: ProcApp) {
             val seen = HashSet<String>()
             for (p in chosen) {
                 if (seen.add(p.packageName)) {
-                    freed += p.rssKb
+                    freed += if (p.pssKb > 0) p.pssKb else p.rssKb
                     lastKilled[p.packageName] = now
                 }
             }
@@ -437,7 +438,7 @@ class GuardEngine(private val app: ProcApp) {
                 app.stats.addBlocked(seen.size, freed)
                 app.stats.addKills(seen.toList())
                 EventLog.add(LogType.KILL, "一键清理", "清理 ${seen.size} 个进程，约释放 ${freed / 1024}MB")
-                if (app.settings.notifyKillList) notifyKillList(seen.map { label(it) }, freed)
+                if (app.settings.notify && app.settings.notifyKillList) notifyKillList(seen.map { label(it) }, freed)
             }
             return seen.size to freed
         } finally {

@@ -72,10 +72,15 @@ class ChannelManager(
             active = shizuku
             return publish(ChannelType.SHIZUKU, "Shizuku", "已通过 Shizuku 获得 shell 权限", true)
         }
-        // Shizuku 已安装但未授权：先引导授权，不盲目去连 ADB（避免无谓的认证失败与卡顿）
+        // Shizuku 已安装但未授权：并行尝试无线 ADB（不阻塞用户等待授权）；ADB 也失败才提示 Shizuku 待授权
         if (shizuku.isBinderAlive() && !shizuku.hasPermission()) {
+            val adbTry = adb.connectAuto()
+            if (adbTry) {
+                active = adb
+                return publish(ChannelType.ADB, "无线 ADB", "已连接 ${settings.adbHost}:${settings.adbPort}", true)
+            }
             active = null
-            return publish(ChannelType.NONE, "Shizuku 待授权", "请在 Shizuku 中允许本应用使用，或到设置点『授权』", false)
+            return publish(ChannelType.NONE, "Shizuku 待授权", "请在 Shizuku 中允许本应用，或使用无线 ADB（${adb.lastError}）", false)
         }
         val adbOk = adb.connectAuto()
         android.util.Log.i("ProcKiller", "autoConnect: adb connectAuto=$adbOk lastError=${adb.lastError}")

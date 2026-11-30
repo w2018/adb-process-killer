@@ -53,6 +53,7 @@ import com.w2018.procmanager.ui.components.ProcButton
 import com.w2018.procmanager.ui.components.ProcSwitch
 import com.w2018.procmanager.ui.components.SegControl
 import com.w2018.procmanager.ui.components.SliderRow
+import com.w2018.procmanager.ui.components.LocalConfirm
 import com.w2018.procmanager.ui.components.SwitchRow
 import com.w2018.procmanager.ui.components.TagC
 import com.w2018.procmanager.ui.theme.C
@@ -94,7 +95,7 @@ fun SettingsScreen(ui: AppUi) {
     Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
         Column(Modifier.padding(top = 20.dp, bottom = 14.dp)) {
             Text("设置", color = C.text, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
-            Text("看门狗与省电策略 · 所有改动即时生效", color = C.text2, fontSize = 11.sp)
+            Text("看门狗与省电策略 · 开关即时生效，规则阈值需在规则页保存", color = C.text2, fontSize = 11.sp)
         }
 
         // ---------------- 守护服务 ----------------
@@ -104,7 +105,7 @@ fun SettingsScreen(ui: AppUi) {
                 ui.setGuardian(v)
             }
             SetDivider()
-            SwitchRow("activity", "启用看门狗", "后台实时监控进程，按规则自动处理", ui.cfg.watchdog) { v ->
+            SwitchRow("activity", "启用看门狗", "独立开关；关闭后仅保留前台服务，不再自动扫描/清理", ui.cfg.watchdog) { v ->
                 ui.setCfg { it.copy(watchdog = v) }
             }
             SetDivider()
@@ -112,7 +113,7 @@ fun SettingsScreen(ui: AppUi) {
                 ui.setCfg { it.copy(autoStart = v) }
             }
             SetDivider()
-            SwitchRow("bell", "状态通知", "清理/冻结事件提醒；常驻通知用于前台保活，不可关闭", ui.cfg.notify) { v ->
+            SwitchRow("bell", "状态通知", "清理/冻结事件通知总开关（含下方清理清单）；常驻通知用于前台保活，不可关闭", ui.cfg.notify) { v ->
                 ui.setCfg { it.copy(notify = v) }
             }
             SwitchRow("bell", "通知栏提示关闭应用清单", "每次清理后单独弹一条通知，列出本次关闭的应用", ui.cfg.notifyKillList) { v ->
@@ -148,7 +149,7 @@ fun SettingsScreen(ui: AppUi) {
             SetDivider()
             SwitchRow("moon", "锁屏深度省电", "锁屏后暂停扫描（充电且开启充电豁免时除外）", ui.cfg.screenOffSave) { v -> ui.setCfg { it.copy(screenOffSave = v) } }
             SetDivider()
-            SwitchRow("battery", "充电豁免", "充电时不执行清理，避免干扰", ui.cfg.chargeExempt) { v -> ui.setCfg { it.copy(chargeExempt = v) } }
+            SwitchRow("battery", "充电豁免", "仅在『锁屏深度省电』时生效：开启后充电时仍保持监控（不暂停扫描/清理）", ui.cfg.chargeExempt) { v -> ui.setCfg { it.copy(chargeExempt = v) } }
             SetDivider()
             SwitchRow("clock", "夜间严格模式", "23:00–07:00 更积极清理后台", ui.cfg.nightMode) { v -> ui.setCfg { it.copy(nightMode = v) } }
         }
@@ -285,9 +286,9 @@ fun SettingsScreen(ui: AppUi) {
             RowItem("star", "白名单管理", "永不清理的应用", "${ui.whitelist.size} 个") { showWhite = true }
             SetDivider()
             RowItem("power", "后台自启管理", "禁止应用后台自启（限制后台运行，不影响前台）", "") { showAutoStart = true }
-            RowItem("lock", "后台深度限制", "限制后台运行 / 唤醒锁 / 前台服务（AppOps）", "${ui.bgLimited.size} 个") { showDeep = true }
+            RowItem("lock", "后台深度限制", "限制后台唤醒锁 / 前台服务（AppOps）", "${ui.bgLimited.size} 个") { showDeep = true }
             SetDivider()
-            RowItem("info", "关于进程杀手", "版本 0.5.0 · Shizuku / ADB", "") { showAbout = true }
+            RowItem("info", "关于进程杀手", "版本 0.6.0 · Shizuku / ADB", "") { showAbout = true }
         }
 
         // ---------------- 备份与恢复 ----------------
@@ -425,6 +426,7 @@ private fun WhitelistDialog(ui: AppUi, onClose: () -> Unit) {
 @Composable
 private fun AutoStartDialog(ui: AppUi, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val confirm = LocalConfirm.current
     LaunchedEffect(Unit) { ui.refreshBoot() }
     val snap = ui.snapshot
     val memMap = remember(snap) {
@@ -459,7 +461,10 @@ private fun AutoStartDialog(ui: AppUi, onClose: () -> Unit) {
 
                         Spacer(Modifier.width(8.dp))
                         MiniAction(if (blocked) "恢复" else "禁止") {
-                            scope.launch { ui.setAutoStartBlocked(a.packageName, !blocked) }
+                            confirm.show(
+                                if (blocked) "恢复「${a.label}」后台自启?" else "禁止「${a.label}」后台自启?",
+                                "限制该应用后台运行，不影响前台使用，可随时恢复。"
+                            ) { scope.launch { ui.setAutoStartBlocked(a.packageName, !blocked) } }
                         }
                     }
                 }
@@ -476,6 +481,7 @@ private fun AutoStartDialog(ui: AppUi, onClose: () -> Unit) {
 @Composable
 private fun DeepLimitDialog(ui: AppUi, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val confirm = LocalConfirm.current
     val apps = ui.snapshot?.apps ?: emptyList()
     var q by remember { mutableStateOf("") }
     androidx.compose.ui.window.Dialog(onDismissRequest = onClose) {
@@ -485,7 +491,7 @@ private fun DeepLimitDialog(ui: AppUi, onClose: () -> Unit) {
                 Spacer(Modifier.weight(1f))
                 Text("已限制 ${ui.bgLimited.size} 个", color = C.muted, fontSize = 11.sp)
             }
-            Text("限制后台运行 / 唤醒锁 / 前台服务启动，不影响前台使用，可随时恢复", color = C.text2, fontSize = 11.sp, maxLines = 1, softWrap = false, modifier = Modifier.padding(top = 3.dp, bottom = 8.dp))
+            Text("限制后台唤醒锁与前台服务启动（配合『后台自启管理』可全面限制后台），不影响前台使用", color = C.text2, fontSize = 11.sp, maxLines = 1, softWrap = false, modifier = Modifier.padding(top = 3.dp, bottom = 8.dp))
             OutlinedTextField(
                 value = q, onValueChange = { q = it }, singleLine = true,
                 placeholder = { Text("搜索应用名称或包名", color = C.muted, fontSize = 12.5.sp) },
@@ -514,7 +520,11 @@ private fun DeepLimitDialog(ui: AppUi, onClose: () -> Unit) {
                         TagC(if (ui.isBgLimited(a.packageName)) "已限制" else "允许", if (ui.isBgLimited(a.packageName)) C.warn else C.accent)
                         Spacer(Modifier.width(8.dp))
                         ProcSwitch(ui.isBgLimited(a.packageName)) {
-                            scope.launch { ui.setBgLimited(a.packageName, !ui.isBgLimited(a.packageName)) }
+                            val nowLimited = ui.isBgLimited(a.packageName)
+                            confirm.show(
+                                if (nowLimited) "恢复「${a.label}」后台能力?" else "深度限制「${a.label}」后台能力?",
+                                "限制该应用后台唤醒锁与前台服务启动，不影响前台使用，可随时恢复。"
+                            ) { scope.launch { ui.setBgLimited(a.packageName, !nowLimited) } }
                         }
                     }
                 }
@@ -539,7 +549,7 @@ private fun AboutDialog(onClose: () -> Unit) {
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text("进程杀手", color = C.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("版本 0.5.0", color = C.text2, fontSize = 11.sp)
+                    Text("版本 0.6.0", color = C.text2, fontSize = 11.sp)
                 }
             }
             Text("面向旧设备的后台进程治理工具：通过 Shizuku / 无线 ADB 获得 shell 权限，读取并管理（含系统应用）后台进程，按规则自动清理以降低发热与卡顿。所有操作仅限「读取进程 / 冻结停用 / 终止运行」，不会卸载应用或清除数据。",

@@ -107,7 +107,7 @@ class GuardService : Service() {
             SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(stats.lastCleanAt)) else "—"
         val bigText = buildString {
             append("监控范围：").append(scopeText).append('\n')
-            append("今日拦截：").append(stats.blocked).append(" 次\n")
+            append("今日拦截：").append(stats.batches).append(" 次\n")
             append("上次释放：").append(if (stats.lastFreedKb > 0) "$lastMb MB" else "—").append('\n')
             append("上次清理：").append(cleanTime)
         }

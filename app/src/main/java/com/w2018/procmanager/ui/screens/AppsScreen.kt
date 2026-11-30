@@ -261,9 +261,11 @@ private fun BackToTopButton(modifier: Modifier = Modifier, onClick: () -> Unit) 
 @Composable
 private fun AppRow(ui: AppUi, a: AppInfo, p: ProcAgg?, onOpen: (String) -> Unit) {
     val frozen = ui.isFrozen(a.packageName)
+    val sysDisabled = ui.disabledSet.contains(a.packageName)
     val monitored = ui.monitored.contains(a.packageName)
     val status = when {
         frozen -> "已冻结"
+        sysDisabled -> "已停用"
         p?.foreground == true -> "前台"
         p?.running == true -> "后台运行"
         else -> "未运行"
@@ -298,12 +300,13 @@ private fun AppRow(ui: AppUi, a: AppInfo, p: ProcAgg?, onOpen: (String) -> Unit)
             }
             Text(a.packageName, color = C.muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                DotM(if (status == "后台运行") C.success else if (status == "前台") C.accent else C.muted, 6)
+                DotM(if (status == "后台运行") C.success else if (status == "前台") C.accent else if (status == "已停用") C.warn else C.muted, 6)
                 Spacer(Modifier.width(5.dp))
                 Text(status, fontSize = 10.5.sp, color = when (status) {
                     "前台" -> C.accent
                     "后台运行" -> C.success
                     "已冻结" -> C.warn
+                    "已停用" -> C.warn
                     else -> C.muted
                 })
                 Spacer(Modifier.width(10.dp))

@@ -119,6 +119,8 @@ class AppUi(val app: ProcApp) {
     var bgLimited by mutableStateOf<Set<String>>(emptySet()); private set
     var logs by mutableStateOf<List<LogEvent>>(emptyList()); private set
     var blocked by mutableStateOf(0); private set
+    /** 今日清理次数（每次执行清理计 1 次）。 */
+    var batches by mutableStateOf(0); private set
     var freedKb by mutableStateOf(0L); private set
     /** 最近一次清理释放的内存（非累计）。 */
     var lastFreedKb by mutableStateOf(0L); private set
@@ -156,6 +158,7 @@ class AppUi(val app: ProcApp) {
 
     fun reloadStats() {
         blocked = app.stats.blocked; freedKb = app.stats.freedKb; lastFreedKb = app.stats.lastFreedKb
+        batches = app.stats.batches
         killCounts = app.stats.killCounts()
     }
 
@@ -284,7 +287,8 @@ class AppUi(val app: ProcApp) {
     fun setMonitorMode(mode: String) = setCfg { it.copy(monitorMode = mode) }
 
     fun setGuardian(v: Boolean) {
-        setCfg { it.copy(guardian = v, watchdog = v) }
+        // 守护服务与看门狗是独立概念：这里只切换前台守护服务，不强制联动看门狗（PM-02）
+        setCfg { it.copy(guardian = v) }
         if (v) {
             com.w2018.procmanager.service.GuardService.start(app)
             com.w2018.procmanager.core.GuardRuntime.requestKick?.invoke()
@@ -403,6 +407,38 @@ class AppUi(val app: ProcApp) {
         if (!channelReady) return null
         return runCatching { app.engine.prepareScan() }.getOrNull()
     }
+
+    /** 一键清理弹窗用：统计需要清理的后台应用（排除当前前台运行中的应用）。 */
+    suspend fun prepareClean(): List<com.w2018.procmanager.core.rule.KillCandidate> {
+        if (!channelReady) return emptyList()
+        return runCatching {
+            app.engine.prepareScan().hits.filterNot { it.reason.contains("前台运行中") }
+        }.getOrDefault(emptyList())
+    }
+
+    /** 逐项强制结束单个应用（弹窗过程动画逐条清理用）。返回是否成功。 */
+    suspend fun forceStopOne(pkg: String): Boolean {
+        if (!channelReady) return false
+        return runCatching { app.channels.run("am force-stop $pkg").ok }.getOrDefault(false)
+    }
+
+    /** 弹窗式清理结束后一次性汇总统计（清理次数+1、应用数+count、释放内存、排行榜次数、事件日志）。 */
+    fun finishInteractiveClean(count: Int, freedKb: Long, pkgs: List<String>) {
+        if (count > 0) {
+            app.stats.addBlocked(count, freedKb)
+            app.stats.addKills(pkgs)
+            com.w2018.procmanager.core.EventLog.add(
+                com.w2018.procmanager.core.LogType.KILL, "一键清理",
+                "清理 $count 个应用，约释放 ${freedKb / 1024} MB"
+            )
+        }
+        reloadStats()
+    }
+
+    /** 取应用名（用于弹窗展示）。 */
+    fun labelOf(pkg: String): String =
+        snapshot?.apps?.firstOrNull { it.packageName == pkg }?.label
+            ?: app.repo.appMap()[pkg]?.label ?: pkg
 
     /** 清理扫描结果中选中的候选（扫描动画界面命中项）。 */
     suspend fun cleanCandidates(list: List<com.w2018.procmanager.core.rule.KillCandidate>): String {

@@ -17,6 +17,8 @@ import com.w2018.procmanager.data.model.ProcInfo
 import com.w2018.procmanager.data.model.Snapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * 应用/进程数据仓库。通过 PackageManager 取应用元数据，通过 shell(ps/top/dumpsys/meminfo)
@@ -41,12 +43,17 @@ class AppRepository(
     private val channels: ChannelManager
 ) {
     private var appCache: List<AppInfo>? = null
+    private var appCacheAt = 0L
+    /** 应用列表缓存有效期：超过后重新查询，及时反映应用安装/卸载（PM-19）。 */
+    private val appCacheTtlMs = 15000L
+    /** 串行化 snapshot 采集：避免 UI 常规刷新与首页轻量刷新并发调用 shell 造成数据竞态（PM-18）。 */
+    private val snapMutex = Mutex()
 
     // ---------------- 应用列表（PackageManager，无需 shell） ----------------
 
     suspend fun apps(force: Boolean = false): List<AppInfo> = withContext(Dispatchers.IO) {
         val cached = appCache
-        if (!force && cached != null) return@withContext cached
+        if (!force && cached != null && System.currentTimeMillis() - appCacheAt < appCacheTtlMs) return@withContext cached
         val pm = context.packageManager
         val list = ArrayList<AppInfo>()
         val installed = pm.getInstalledPackages(PackageManager.GET_META_DATA)
@@ -66,6 +73,7 @@ class AppRepository(
         }
         list.sortWith(compareBy({ it.isSystem }, { it.label.lowercase() }))
         appCache = list
+        appCacheAt = System.currentTimeMillis()
         list
     }
 
@@ -136,16 +144,6 @@ class AppRepository(
         out
     }
 
-    /** 已被 AppOps 限制后台运行（RUN_ANY_IN_BACKGROUND=ignore）的包名集合。 */
-    suspend fun bgRestrictedPkgs(): Set<String> {
-        val r = channels.run("cmd appops query-op RUN_ANY_IN_BACKGROUND ignore", 8000)
-        if (!(r.ok || r.exitCode == 0)) return emptySet()
-        return r.stdout.lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.contains(' ') }
-            .toSet()
-    }
-
     /** 通过 AppOps 限制/恢复某应用后台运行（禁止开机自启的效果，但不冻结、不改组件）。 */
     suspend fun setBgRestricted(pkg: String, restricted: Boolean): Boolean {
         val mode = if (restricted) "ignore" else "default"
@@ -153,31 +151,17 @@ class AppRepository(
         return r.ok || r.exitCode == 0
     }
 
-    /** 深度限制后台能力：一次限制后台运行 / 唤醒锁 / 后台拉起前台服务（AppOps，均免 root）。 */
+    /** 深度限制后台能力：限制「唤醒锁 / 后台拉起前台服务」（AppOps，免 root）。
+     *  注意：不再包含 RUN_ANY_IN_BACKGROUND——该 op 由「后台自启管理」单独负责，避免两套状态互相覆盖。 */
     suspend fun setBgLimit(pkg: String, limited: Boolean): Boolean {
         val mode = if (limited) "ignore" else "default"
-        val cmd = "cmd appops set $pkg RUN_ANY_IN_BACKGROUND $mode; " +
-            "cmd appops set $pkg WAKE_LOCK $mode; " +
+        val cmd = "cmd appops set $pkg WAKE_LOCK $mode; " +
             "cmd appops set $pkg START_FOREGROUND $mode"
         val r = channels.run(cmd, 8000)
         return r.ok || r.exitCode == 0
     }
 
-    /** 当前被冻结（disabled）的包名集合，用于恢复冻结状态展示。 */
-    suspend fun disabledPackages(): Set<String> = withContext(Dispatchers.IO) {
-        val r = channels.run("pm list packages -d")
-        if (!r.ok) return@withContext emptySet()
-        r.stdout.lineSequence()
-            .mapNotNull { line -> line.trim().removePrefix("package:").takeIf { it.isNotBlank() } }
-            .toSet()
-    }
-
     // ---------------- 内存 ----------------
-
-    suspend fun memInfo(): MemInfo = withContext(Dispatchers.IO) {
-        val r = channels.run("cat /proc/meminfo")
-        if (r.ok) parseMemInfo(r.stdout) else amMem()
-    }
 
     /** 无 shell 权限时通过 ActivityManager 读取系统内存（无需任何权限）。 */
     private fun amMem(): MemInfo = runCatching {
@@ -298,27 +282,6 @@ class AppRepository(
         val ut = parts.getOrNull(11)?.toLongOrNull() ?: return -1L
         val st = parts.getOrNull(12)?.toLongOrNull() ?: return -1L
         return ut + st
-    }
-
-    suspend fun cpuInfo(): CpuInfo = withContext(Dispatchers.IO) {
-        val r = channels.run(TopCmd.CMD, timeoutMs = 20000)
-        parseCpu(r.stdout)
-    }
-
-    private fun parseCpu(text: String): CpuInfo {
-        var used = 0f
-        var load = "0.0 / 0.0 / 0.0"
-        for (line in text.lineSequence()) {
-            if (line.startsWith("Load:")) load = line.removePrefix("Load:").trim()
-            if (line.contains("%cpu")) {
-                val total = Regex("(\\d+)%cpu").find(line)?.groupValues?.get(1)?.toFloatOrNull()
-                val idle = Regex("(\\d+)%idle").find(line)?.groupValues?.get(1)?.toFloatOrNull()
-                if (total != null && idle != null && total > 0f) {
-                    used = (total - idle) / total * 100f
-                }
-            }
-        }
-        return CpuInfo(used, load)
     }
 
     // ---------------- 进程 ----------------
@@ -495,7 +458,8 @@ class AppRepository(
 
     // ---------------- 汇总采集 ----------------
 
-    suspend fun snapshot(lite: Boolean = false): Snapshot = withContext(Dispatchers.IO) {
+    suspend fun snapshot(lite: Boolean = false): Snapshot = snapMutex.withLock {
+        withContext(Dispatchers.IO) {
         val apps = apps()
         val ready = channels.current()?.isReady() == true
         if (!ready) {
@@ -512,5 +476,6 @@ class AppRepository(
         val mem = memInfoCheap()
         val cpu = cpuInfoCheap()
         Snapshot(apps, procs, mem, cpu, System.currentTimeMillis())
+    }
     }
 }
